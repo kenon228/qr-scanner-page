@@ -23,9 +23,34 @@
     transition: border-color .15s, transform .15s;
     pointer-events: none;
   }
-  .frame.flash-ok { border-color: #34a853; transform: scale(1.03); }
-  .frame.flash-dup { border-color: #fbbc04; }
-  .frame.flash-err { border-color: #ea4335; }
+  .frame.flash-ok { border-color: #34a853; border-width: 6px; transform: scale(1.04); box-shadow: 0 0 0 9999px rgba(24, 128, 56, .28); }
+  .frame.flash-dup { border-color: #fbbc04; border-width: 6px; box-shadow: 0 0 0 9999px rgba(251, 188, 4, .22); }
+  .frame.flash-err { border-color: #ea4335; border-width: 6px; box-shadow: 0 0 0 9999px rgba(234, 67, 53, .26); }
+
+  .pop-badge {
+    position: absolute; z-index: 6; pointer-events: none;
+    min-width: 110px; padding: 14px 20px; border-radius: 16px;
+    font-size: 28px; font-weight: 800; text-align: center; color: #fff;
+    opacity: 0; transform: scale(0.8);
+    transition: opacity .12s ease, transform .12s ease;
+  }
+  .pop-badge.show { opacity: 1; transform: scale(1); }
+  .pop-badge.ok { background: rgba(24, 128, 56, .92); }
+  .pop-badge.dup { background: rgba(227, 116, 0, .92); }
+  .pop-badge.err { background: rgba(217, 48, 37, .92); }
+
+  .tap-unlock {
+    position: absolute; inset: 0; z-index: 8;
+    background: rgba(0, 0, 0, .48);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px; text-align: center; gap: 12px; cursor: pointer;
+  }
+  .tap-unlock[hidden] { display: none !important; }
+  .tap-unlock-pill {
+    background: #188038; color: #fff; font-size: 17px; font-weight: 800;
+    padding: 16px 26px; border-radius: 999px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .45);
+  }
 
   .top-bar {
     position: absolute; top: 0; left: 0; right: 0; z-index: 5;
@@ -96,6 +121,13 @@
 <div id="wrap">
   <video id="video" autoplay playsinline muted></video>
   <div id="frame" class="frame" hidden></div>
+  <div id="popBadge" class="pop-badge" aria-hidden="true"></div>
+
+  <!-- Android Chrome等でバイブ・音を確実に有効化するための1タップ開始オーバーレイ（カメラ映像を見ながらタップ可） -->
+  <div id="tapUnlock" class="tap-unlock" hidden>
+    <div class="tap-unlock-pill">▶ タップして連続スキャン開始</div>
+    <div style="font-size:13px; color:#e8eaed; text-shadow:0 1px 4px #000;">タップするとバイブレーション・通知音が有効になります</div>
+  </div>
 
   <div id="topBar" class="top-bar" hidden>
     <div class="hud-card">
@@ -192,6 +224,21 @@
   var scannedSet = {};
   var batchId = '';
   var flashTimer = null;
+  var userActivated = false;
+
+  function unlockHapticsAndAudio(withTestBuzz) {
+    userActivated = true;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        if (!playBeep._ctx) playBeep._ctx = new AC();
+        if (playBeep._ctx.state === 'suspended') playBeep._ctx.resume();
+      }
+    } catch (ignore) {}
+    if (withTestBuzz && navigator.vibrate) {
+      try { navigator.vibrate(60); } catch (ignore) {}
+    }
+  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -300,16 +347,22 @@
     } catch (ignore) {}
   }
 
-  function flashFrame(kind, msg) {
+  function flashFrame(kind, msg, badgeText) {
     frameEl.classList.remove('flash-ok', 'flash-dup', 'flash-err');
     frameEl.classList.add('flash-' + kind);
     var el = $('hudMsg');
     el.textContent = msg;
     el.className = 'hud-msg ' + kind;
+    var pop = $('popBadge');
+    if (badgeText) {
+      pop.textContent = badgeText;
+      pop.className = 'pop-badge ' + kind + ' show';
+    }
     clearTimeout(flashTimer);
     flashTimer = setTimeout(function () {
       frameEl.classList.remove('flash-ok', 'flash-dup', 'flash-err');
-    }, 450);
+      pop.classList.remove('show');
+    }, 520);
   }
 
   function updateAuditHud() {
@@ -380,33 +433,34 @@
     lastSeenAt = now;
 
     if (!QR_PATTERN.test(text)) {
-      if (navigator.vibrate) navigator.vibrate(140);
+      if (navigator.vibrate) { try { navigator.vibrate(180); } catch (ignore) {} }
       playBeep(280, 140);
-      flashFrame('err', '対象外のQRです（YAK... 形式のみ対応）');
+      flashFrame('err', '対象外のQRです（YAK... 形式のみ対応）', '✕ 対象外');
       return;
     }
 
     if (launchPayload.mode !== 'audit') {
-      if (navigator.vibrate) navigator.vibrate(40);
+      if (navigator.vibrate) { try { navigator.vibrate(90); } catch (ignore) {} }
       playBeep(1100, 90);
-      flashFrame('ok', '読み取りました: ' + text);
+      flashFrame('ok', '読み取りました: ' + text, '✓ OK');
       var single = encodeBase64UrlJson({ v: 2, token: launchToken, qrId: text });
-      setTimeout(function () { returnToApp('qrReturn=' + single); }, 120);
+      setTimeout(function () { returnToApp('qrReturn=' + single); }, 150);
       return;
     }
 
     // 棚卸し連続スキャン: 待ち時間ゼロでローカル配列へ即時記録＋退避
     if (scannedSet[text]) {
+      if (navigator.vibrate) { try { navigator.vibrate([45, 45, 45]); } catch (ignore) {} }
       playBeep(520, 70);
-      flashFrame('dup', '済：すでに読取済み（' + text + '）');
+      flashFrame('dup', '済：すでに読取済み（' + text + '）', '済');
       return;
     }
     scannedSet[text] = true;
     scannedList.push(text);
     saveAuditDraft();
-    if (navigator.vibrate) navigator.vibrate(35);
-    playBeep(1200, 80);
-    flashFrame('ok', '✓ 読取済: ' + text);
+    if (navigator.vibrate) { try { navigator.vibrate(90); } catch (ignore) {} }
+    playBeep(1200, 90);
+    flashFrame('ok', '✓ 読取済: ' + text, '✓ ' + scannedList.length + '件');
     updateAuditHud();
   }
 
@@ -449,6 +503,12 @@
         frameEl.hidden = false;
         $('topBar').hidden = false;
         $('bottomBar').hidden = false;
+        // 棚卸しモードでまだページ上タップが無い場合、Android Chromeのバイブ・音制限を
+        // 確実に解除するためカメラ映像の上で1タップしてから連続スキャンを開始する
+        if (launchPayload && launchPayload.mode === 'audit' && !userActivated) {
+          $('tapUnlock').hidden = false;
+          return;
+        }
         scanning = true;
         requestAnimationFrame(tick);
       })
@@ -484,7 +544,13 @@
   }
 
   /* ---------- イベント ---------- */
-  $('startBtn').addEventListener('click', function () { startCamera(true); });
+  $('tapUnlock').addEventListener('click', function () {
+    unlockHapticsAndAudio(true);
+    $('tapUnlock').hidden = true;
+    scanning = true;
+    requestAnimationFrame(tick);
+  });
+  $('startBtn').addEventListener('click', function () { unlockHapticsAndAudio(false); startCamera(true); });
   $('startBackBtn').addEventListener('click', function () { returnToApp(''); });
   $('errorBackBtn').addEventListener('click', function () { returnToApp(''); });
   $('cancelBtn').addEventListener('click', function () {
@@ -528,11 +594,13 @@
   });
 
   $('resumeContinueBtn').addEventListener('click', function () {
+    unlockHapticsAndAudio(true);
     updateAuditHud();
     startCamera(true);
   });
   $('resumeSendNowBtn').addEventListener('click', sendAuditBatch);
   $('resumeDiscardBtn').addEventListener('click', function () {
+    unlockHapticsAndAudio(true);
     clearAuditDraft();
     scannedList = [];
     scannedSet = {};
