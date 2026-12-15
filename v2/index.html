@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QRスキャナ v2</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: #000; color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", sans-serif;
+    height: 100%; overflow: hidden;
+  }
+  #wrap { position: relative; width: 100%; height: 100dvh; display: flex; align-items: center; justify-content: center; }
+  video { width: 100%; height: 100%; object-fit: cover; }
+
+  .frame {
+    position: absolute;
+    width: 72vw; max-width: 310px; height: 72vw; max-height: 310px;
+    border: 4px solid rgba(255, 255, 255, .92);
+    border-radius: 16px;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, .42);
+    transition: border-color .15s, transform .15s;
+    pointer-events: none;
+  }
+  .frame.flash-ok { border-color: #34a853; transform: scale(1.03); }
+  .frame.flash-dup { border-color: #fbbc04; }
+  .frame.flash-err { border-color: #ea4335; }
+
+  .top-bar {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 5;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, .82), rgba(0, 0, 0, 0));
+  }
+  .hud-card {
+    background: rgba(20, 20, 24, .82);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, .16);
+    border-radius: 12px;
+    padding: 10px 12px;
+  }
+  .hud-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hud-title { font-size: 14px; font-weight: 700; }
+  .hud-count { font-size: 16px; font-weight: 800; color: #81c995; }
+  .hud-msg { font-size: 13px; margin-top: 4px; color: #e8eaed; min-height: 18px; }
+  .hud-msg.ok { color: #81c995; font-weight: 700; }
+  .hud-msg.dup { color: #fdd663; font-weight: 700; }
+  .hud-msg.err { color: #f28b82; font-weight: 700; }
+
+  .bottom-bar {
+    position: absolute; bottom: 0; left: 0; right: 0; z-index: 5;
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    background: linear-gradient(0deg, rgba(0, 0, 0, .88), rgba(0, 0, 0, 0));
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .btn-row { display: flex; gap: 8px; }
+  .btn {
+    flex: 1; min-height: 46px; border: none; border-radius: 10px;
+    font-size: 15px; font-weight: 700; cursor: pointer; color: #fff;
+    padding: 10px 14px;
+  }
+  .btn-primary { background: #1a73e8; }
+  .btn-success { background: #188038; }
+  .btn-sub { background: rgba(255, 255, 255, .18); color: #fff; }
+  .btn-danger { background: #d93025; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+  .overlay {
+    position: absolute; inset: 0; z-index: 10;
+    background: rgba(0, 0, 0, .88);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px; text-align: center; gap: 14px;
+  }
+  .overlay[hidden] { display: none !important; }
+
+  .list-modal {
+    position: absolute; inset: 0; z-index: 20;
+    background: rgba(0, 0, 0, .92);
+    padding: calc(16px + env(safe-area-inset-top)) 14px calc(16px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column;
+  }
+  .list-modal[hidden] { display: none !important; }
+  .list-scroll { flex: 1; overflow: auto; margin: 12px 0; display: flex; flex-direction: column; gap: 8px; }
+  .list-item {
+    display: flex; justify-content: space-between; align-items: center;
+    background: rgba(255, 255, 255, .1); padding: 10px 12px; border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 14px;
+  }
+  .del-btn {
+    border: none; border-radius: 6px; background: #d93025; color: #fff;
+    padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="frame" class="frame" hidden></div>
+
+  <div id="topBar" class="top-bar" hidden>
+    <div class="hud-card">
+      <div class="hud-row">
+        <div id="hudTitle" class="hud-title">QRスキャン</div>
+        <div id="hudCount" class="hud-count"></div>
+      </div>
+      <div id="hudMsg" class="hud-msg">QRコードを枠内に収めてください</div>
+    </div>
+  </div>
+
+  <div id="bottomBar" class="bottom-bar" hidden>
+    <div id="auditBtnRow" class="btn-row" hidden>
+      <button id="undoBtn" type="button" class="btn btn-sub" disabled>↩ 1件取消</button>
+      <button id="listBtn" type="button" class="btn btn-sub">📋 一覧</button>
+      <button id="copyBtn" type="button" class="btn btn-sub">コピー</button>
+    </div>
+    <div class="btn-row">
+      <button id="auditSendBtn" type="button" class="btn btn-success" hidden>読み取り完了・送信する (0件)</button>
+      <button id="cancelBtn" type="button" class="btn btn-sub" style="flex:0 0 auto; padding:10px 18px;">戻る</button>
+    </div>
+  </div>
+
+  <!-- 自動起動できなかった場合のタップ起動画面 -->
+  <div id="startOverlay" class="overlay" hidden>
+    <div style="font-size:44px;">📷</div>
+    <div style="font-size:17px; font-weight:700;">カメラを起動してください</div>
+    <div style="font-size:13px; color:#bdc1c6;">下のボタンをタップしてカメラへのアクセスを許可してください</div>
+    <button id="startBtn" type="button" class="btn btn-primary" style="max-width:260px; flex:none;">カメラを起動</button>
+    <button id="startBackBtn" type="button" class="btn btn-sub" style="max-width:260px; flex:none;">アプリへ戻る</button>
+  </div>
+
+  <!-- 未送信バッチ復元プロンプト（中断・着信後の安全復帰） -->
+  <div id="resumeOverlay" class="overlay" hidden>
+    <div style="font-size:38px;">💾</div>
+    <div style="font-size:17px; font-weight:700;">前回の未送信スキャンが残っています</div>
+    <div id="resumeDetail" style="font-size:14px; color:#e8eaed;"></div>
+    <button id="resumeContinueBtn" type="button" class="btn btn-primary" style="max-width:280px; flex:none;">続きからスキャンする</button>
+    <button id="resumeSendNowBtn" type="button" class="btn btn-success" style="max-width:280px; flex:none;">このままアプリへ送信する</button>
+    <button id="resumeDiscardBtn" type="button" class="btn btn-danger" style="max-width:280px; flex:none;">破棄して新しく始める</button>
+  </div>
+
+  <!-- エラー画面 -->
+  <div id="errorOverlay" class="overlay" hidden>
+    <div style="font-size:40px;">⚠️</div>
+    <div id="errorText" style="font-size:15px; line-height:1.6;"></div>
+    <button id="errorBackBtn" type="button" class="btn btn-primary" style="max-width:260px; flex:none;">アプリへ戻る</button>
+  </div>
+
+  <!-- 読取済み一覧モーダル（個別削除・コピー救済） -->
+  <div id="listModal" class="list-modal" hidden>
+    <div class="hud-row">
+      <strong id="listModalTitle">読取済みQR一覧</strong>
+      <button id="listCloseBtn" type="button" class="btn btn-sub" style="flex:none; min-height:38px; padding:6px 14px;">閉じる</button>
+    </div>
+    <div id="listScroll" class="list-scroll"></div>
+  </div>
+</div>
+
+<canvas id="canvas" style="display:none;"></canvas>
+<script src="./jsQR.min.js" integrity="sha384-OizNN9krNcUgdVnKNDu1NbrkJ4dbMPf0NTJAGp1AD8mvxBpQAbp1yo4X2hTJCZtN" crossorigin="anonymous"></script>
+<script>
+(function () {
+  'use strict';
+
+  /* =========================================================
+   * 許可された GAS Webアプリ遷移先（完全一致ホワイトリスト）
+   * ※ 検証環境デプロイ後に確定URLをここへ登録（本番切替時に本番URLを追加）
+   * ========================================================= */
+  var ALLOWED_RETURN_URLS = [
+    'https://script.google.com/a/macros/hoku-iryo-u.ac.jp/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec',
+    'https://script.google.com/macros/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec'
+  ];
+  var ALLOWED_DOMAIN_FALLBACK_PREFIX = 'https://script.google.com/a/macros/hoku-iryo-u.ac.jp/s/';
+
+  var QR_PATTERN = /^YAK\d{8}$/;
+  var AUDIT_DRAFT_KEY = 'reagentScannerV2.auditDraft';
+  var DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+  var video = document.getElementById('video');
+  var canvas = document.getElementById('canvas');
+  var ctx = canvas.getContext('2d', { willReadFrequently: true });
+  var frameEl = document.getElementById('frame');
+
+  var launchToken = '';
+  var launchPayload = null;
+  var activeStream = null;
+  var scanning = false;
+  var lastTickAt = 0;
+  var lastSeenQr = '';
+  var lastSeenAt = 0;
+  var scannedList = [];   // ['YAK00000004', ...]
+  var scannedSet = {};
+  var batchId = '';
+  var flashTimer = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function decodeBase64UrlJson(str) {
+    var norm = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (norm.length % 4) norm += '=';
+    var bin = atob(norm);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+  }
+
+  function encodeBase64UrlJson(obj) {
+    var bytes = new TextEncoder().encode(JSON.stringify(obj));
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  function newBatchId() {
+    var b = new Uint8Array(12);
+    crypto.getRandomValues(b);
+    return Array.prototype.map.call(b, function (v) { return ('0' + v.toString(16)).slice(-2); }).join('');
+  }
+
+  function isAllowedReturnUrl(url) {
+    var s = String(url || '').trim();
+    if (ALLOWED_RETURN_URLS.length > 0) {
+      return ALLOWED_RETURN_URLS.indexOf(s) !== -1;
+    }
+    return s.indexOf(ALLOWED_DOMAIN_FALLBACK_PREFIX) === 0 && /\/exec$/.test(s);
+  }
+
+  function parseLaunch() {
+    var hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    launchToken = hash.get('launch') || '';
+    if (!launchToken || !/^v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(launchToken)) return null;
+    try {
+      var parts = launchToken.split('.');
+      var p = decodeBase64UrlJson(parts[1]);
+      if (!p || p.v !== 2) return null;
+      if (['intake', 'edit', 'dispose', 'audit'].indexOf(p.mode) === -1) return null;
+      if (!isAllowedReturnUrl(p.returnUrl)) return null;
+      if (Number(p.expiresAt || 0) < Date.now()) return null;
+      return p;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /* ---------- 1本ごとの自動退避（localStorage） ---------- */
+  function readAuditDraft() {
+    try {
+      var raw = localStorage.getItem(AUDIT_DRAFT_KEY);
+      if (!raw) return null;
+      var d = JSON.parse(raw);
+      if (!d || !Array.isArray(d.qrIds) || (Date.now() - (d.updatedAt || 0) > DRAFT_MAX_AGE_MS)) {
+        localStorage.removeItem(AUDIT_DRAFT_KEY);
+        return null;
+      }
+      return d;
+    } catch (e) { return null; }
+  }
+
+  function saveAuditDraft() {
+    if (!launchPayload || launchPayload.mode !== 'audit') return;
+    try {
+      localStorage.setItem(AUDIT_DRAFT_KEY, JSON.stringify({
+        batchId: batchId,
+        auditId: launchPayload.auditId,
+        locationId: launchPayload.locationId,
+        locationName: launchPayload.locationName || '',
+        qrIds: scannedList,
+        updatedAt: Date.now()
+      }));
+    } catch (ignore) {}
+  }
+
+  function clearAuditDraft() {
+    try { localStorage.removeItem(AUDIT_DRAFT_KEY); } catch (ignore) {}
+  }
+
+  /* ---------- UIフィードバック（iPhone無振動対応） ---------- */
+  function playBeep(freq, durMs) {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!playBeep._ctx) playBeep._ctx = new AC();
+      var ac = playBeep._ctx;
+      if (ac.state === 'suspended') ac.resume();
+      var osc = ac.createOscillator();
+      var gain = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start();
+      osc.stop(ac.currentTime + durMs / 1000);
+    } catch (ignore) {}
+  }
+
+  function flashFrame(kind, msg) {
+    frameEl.classList.remove('flash-ok', 'flash-dup', 'flash-err');
+    frameEl.classList.add('flash-' + kind);
+    var el = $('hudMsg');
+    el.textContent = msg;
+    el.className = 'hud-msg ' + kind;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(function () {
+      frameEl.classList.remove('flash-ok', 'flash-dup', 'flash-err');
+    }, 450);
+  }
+
+  function updateAuditHud() {
+    if (!launchPayload || launchPayload.mode !== 'audit') return;
+    var exp = launchPayload.expectedCount || 0;
+    $('hudCount').textContent = exp > 0 ? (scannedList.length + ' / 予定' + exp + '本') : (scannedList.length + '本');
+    $('auditSendBtn').textContent = '読み取り完了・送信する (' + scannedList.length + '件)';
+    $('auditSendBtn').disabled = scannedList.length === 0;
+    $('undoBtn').disabled = scannedList.length === 0;
+    if (scannedList.length === 120) {
+      flashFrame('dup', '120件に達しました。いったん送信するのがおすすめです');
+    }
+  }
+
+  function stopCamera() {
+    scanning = false;
+    if (activeStream) {
+      activeStream.getTracks().forEach(function (t) { t.stop(); });
+      activeStream = null;
+    }
+    video.srcObject = null;
+  }
+
+  function showError(msg) {
+    stopCamera();
+    $('startOverlay').hidden = true;
+    $('resumeOverlay').hidden = true;
+    $('errorText').textContent = msg;
+    $('errorOverlay').hidden = false;
+  }
+
+  function returnToApp(hashParam) {
+    stopCamera();
+    if (launchPayload && isAllowedReturnUrl(launchPayload.returnUrl)) {
+      window.location.replace(launchPayload.returnUrl + (hashParam ? ('#' + hashParam) : ''));
+    } else {
+      window.history.back();
+    }
+  }
+
+  /* ---------- QR圧縮（YAK00000012 -> "12"） ---------- */
+  function toCompactQrs(list) {
+    return list.map(function (id) {
+      var m = /^YAK0*(\d+)$/.exec(id);
+      return m ? m[1] : id;
+    }).join(',');
+  }
+
+  function sendAuditBatch() {
+    if (!scannedList.length) return;
+    saveAuditDraft();
+    var payload = {
+      v: 2,
+      batchId: batchId,
+      token: launchToken,
+      count: scannedList.length,
+      compactQrs: toCompactQrs(scannedList)
+    };
+    var encoded = encodeBase64UrlJson(payload);
+    returnToApp('auditReturn=' + encoded);
+  }
+
+  function handleDetectedText(rawText) {
+    var text = String(rawText || '').trim().toUpperCase();
+    var now = Date.now();
+    if (text === lastSeenQr && (now - lastSeenAt) < 1200) return;
+    lastSeenQr = text;
+    lastSeenAt = now;
+
+    if (!QR_PATTERN.test(text)) {
+      if (navigator.vibrate) navigator.vibrate(140);
+      playBeep(280, 140);
+      flashFrame('err', '対象外のQRです（YAK... 形式のみ対応）');
+      return;
+    }
+
+    if (launchPayload.mode !== 'audit') {
+      if (navigator.vibrate) navigator.vibrate(40);
+      playBeep(1100, 90);
+      flashFrame('ok', '読み取りました: ' + text);
+      var single = encodeBase64UrlJson({ v: 2, token: launchToken, qrId: text });
+      setTimeout(function () { returnToApp('qrReturn=' + single); }, 120);
+      return;
+    }
+
+    // 棚卸し連続スキャン: 待ち時間ゼロでローカル配列へ即時記録＋退避
+    if (scannedSet[text]) {
+      playBeep(520, 70);
+      flashFrame('dup', '済：すでに読取済み（' + text + '）');
+      return;
+    }
+    scannedSet[text] = true;
+    scannedList.push(text);
+    saveAuditDraft();
+    if (navigator.vibrate) navigator.vibrate(35);
+    playBeep(1200, 80);
+    flashFrame('ok', '✓ 読取済: ' + text);
+    updateAuditHud();
+  }
+
+  function tick(ts) {
+    if (!scanning || !activeStream) return;
+    if (ts - lastTickAt >= 100 && video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+      lastTickAt = ts;
+      var w = Math.min(720, video.videoWidth);
+      var scale = w / video.videoWidth;
+      canvas.width = w;
+      canvas.height = Math.round(video.videoHeight * scale);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      var imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      var code = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'dontInvert' });
+      if (code && code.data) {
+        handleDetectedText(code.data);
+        if (!scanning) return;
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function startCamera(isUserGesture) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showError('このブラウザはカメラ機能に対応していません。アプリへ戻り「写真で読み取る」または「番号から選択」をご利用ください。');
+      return;
+    }
+    $('startOverlay').hidden = true;
+    $('resumeOverlay').hidden = true;
+
+    // 背面カメラをideal指定（多眼機種でexact失敗を避ける）→失敗時は任意のカメラで再試行
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+      .catch(function () { return navigator.mediaDevices.getUserMedia({ video: true, audio: false }); })
+      .then(function (stream) {
+        activeStream = stream;
+        video.srcObject = stream;
+        return video.play();
+      })
+      .then(function () {
+        frameEl.hidden = false;
+        $('topBar').hidden = false;
+        $('bottomBar').hidden = false;
+        scanning = true;
+        requestAnimationFrame(tick);
+      })
+      .catch(function (err) {
+        if (!isUserGesture) {
+          $('startOverlay').hidden = false;
+        } else {
+          showError('カメラを起動できませんでした（' + (err && err.name ? err.name : 'エラー') + '）。\nブラウザのカメラ権限を確認するか、アプリへ戻って「写真から読み取る」をお試しください。');
+        }
+      });
+  }
+
+  function openListModal() {
+    $('listModalTitle').textContent = '読取済みQR (' + scannedList.length + '件)';
+    var wrap = $('listScroll');
+    wrap.innerHTML = '';
+    for (var i = scannedList.length - 1; i >= 0; i--) {
+      var qr = scannedList[i];
+      var row = document.createElement('div');
+      row.className = 'list-item';
+      var span = document.createElement('span');
+      span.textContent = (i + 1) + '. ' + qr;
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'del-btn';
+      del.textContent = '削除';
+      del.setAttribute('data-del-qr', qr);
+      row.appendChild(span);
+      row.appendChild(del);
+      wrap.appendChild(row);
+    }
+    $('listModal').hidden = false;
+  }
+
+  /* ---------- イベント ---------- */
+  $('startBtn').addEventListener('click', function () { startCamera(true); });
+  $('startBackBtn').addEventListener('click', function () { returnToApp(''); });
+  $('errorBackBtn').addEventListener('click', function () { returnToApp(''); });
+  $('cancelBtn').addEventListener('click', function () {
+    if (launchPayload && launchPayload.mode === 'audit' && scannedList.length > 0) {
+      if (!confirm('未送信の読取データ（' + scannedList.length + '件）があります。\nこのまま戻りますか？（端末には一時保存されます）')) return;
+    }
+    returnToApp('');
+  });
+
+  $('auditSendBtn').addEventListener('click', sendAuditBatch);
+  $('undoBtn').addEventListener('click', function () {
+    if (!scannedList.length) return;
+    var removed = scannedList.pop();
+    delete scannedSet[removed];
+    saveAuditDraft();
+    flashFrame('dup', '取消しました: ' + removed);
+    updateAuditHud();
+  });
+  $('listBtn').addEventListener('click', openListModal);
+  $('listCloseBtn').addEventListener('click', function () { $('listModal').hidden = true; });
+  $('listScroll').addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-del-qr]');
+    if (!btn) return;
+    var qr = btn.getAttribute('data-del-qr');
+    scannedList = scannedList.filter(function (x) { return x !== qr; });
+    delete scannedSet[qr];
+    saveAuditDraft();
+    updateAuditHud();
+    openListModal();
+  });
+  $('copyBtn').addEventListener('click', function () {
+    if (!scannedList.length) { flashFrame('err', 'まだ読取データがありません'); return; }
+    var text = scannedList.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        flashFrame('ok', scannedList.length + '件をコピーしました');
+      }).catch(function () { prompt('以下の番号をコピーしてください', text); });
+    } else {
+      prompt('以下の番号をコピーしてください', text);
+    }
+  });
+
+  $('resumeContinueBtn').addEventListener('click', function () {
+    updateAuditHud();
+    startCamera(true);
+  });
+  $('resumeSendNowBtn').addEventListener('click', sendAuditBatch);
+  $('resumeDiscardBtn').addEventListener('click', function () {
+    clearAuditDraft();
+    scannedList = [];
+    scannedSet = {};
+    batchId = newBatchId();
+    updateAuditHud();
+    startCamera(true);
+  });
+
+  window.addEventListener('pagehide', stopCamera);
+
+  /* ---------- 初期化 ---------- */
+  launchPayload = parseLaunch();
+  if (!launchPayload) {
+    showError('試薬管理アプリからQRスキャンを開始してください（または有効期限が切れました）。');
+    return;
+  }
+
+  var modeLabels = { intake: '入荷登録スキャン', edit: '編集対象スキャン', dispose: '廃棄対象スキャン', audit: '棚卸し連続スキャン' };
+  $('hudTitle').textContent = launchPayload.mode === 'audit'
+    ? ('棚卸し: ' + (launchPayload.locationName || ''))
+    : (modeLabels[launchPayload.mode] || 'QRスキャン');
+
+  if (launchPayload.mode === 'audit') {
+    $('auditBtnRow').hidden = false;
+    $('auditSendBtn').hidden = false;
+    batchId = newBatchId();
+
+    var existingDraft = readAuditDraft();
+    if (existingDraft && launchPayload.ackBatchId && existingDraft.batchId === launchPayload.ackBatchId) {
+      clearAuditDraft();
+      existingDraft = null;
+    }
+    if (existingDraft && existingDraft.auditId === launchPayload.auditId &&
+        existingDraft.locationId === launchPayload.locationId && existingDraft.qrIds.length > 0) {
+      batchId = existingDraft.batchId || batchId;
+      scannedList = existingDraft.qrIds.slice();
+      scannedSet = {};
+      scannedList.forEach(function (q) { scannedSet[q] = true; });
+      $('resumeDetail').textContent = (launchPayload.locationName || '') + ' で読取済み ' + scannedList.length + ' 件';
+      $('resumeOverlay').hidden = false;
+      return;
+    }
+    updateAuditHud();
+  }
+
+  startCamera(false);
+})();
+</script>
+</body>
+</html>
