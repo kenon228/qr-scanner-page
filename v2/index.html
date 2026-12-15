@@ -166,6 +166,7 @@
    * ※ 検証環境デプロイ後に確定URLをここへ登録（本番切替時に本番URLを追加）
    * ========================================================= */
   var ALLOWED_RETURN_URLS = [
+    'https://script.google.com/a/hoku-iryo-u.ac.jp/macros/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec',
     'https://script.google.com/a/macros/hoku-iryo-u.ac.jp/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec',
     'https://script.google.com/macros/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec'
   ];
@@ -224,19 +225,25 @@
     return s.indexOf(ALLOWED_DOMAIN_FALLBACK_PREFIX) === 0 && /\/exec$/.test(s);
   }
 
+  var launchFailReason = '';
   function parseLaunch() {
+    launchFailReason = '';
     var hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     launchToken = hash.get('launch') || '';
-    if (!launchToken || !/^v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(launchToken)) return null;
+    if (!launchToken || !/^v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(launchToken)) {
+      launchFailReason = 'TOKEN_MISSING';
+      return null;
+    }
     try {
       var parts = launchToken.split('.');
       var p = decodeBase64UrlJson(parts[1]);
-      if (!p || p.v !== 2) return null;
-      if (['intake', 'edit', 'dispose', 'audit'].indexOf(p.mode) === -1) return null;
-      if (!isAllowedReturnUrl(p.returnUrl)) return null;
-      if (Number(p.expiresAt || 0) < Date.now()) return null;
+      if (!p || p.v !== 2) { launchFailReason = 'BAD_VER'; return null; }
+      if (['intake', 'edit', 'dispose', 'audit'].indexOf(p.mode) === -1) { launchFailReason = 'BAD_MODE'; return null; }
+      if (!isAllowedReturnUrl(p.returnUrl)) { launchFailReason = 'URL_NOT_ALLOWED'; return null; }
+      if (Number(p.expiresAt || 0) < Date.now()) { launchFailReason = 'EXPIRED'; return null; }
       return p;
     } catch (e) {
+      launchFailReason = 'PARSE_ERR';
       return null;
     }
   }
@@ -539,7 +546,10 @@
   /* ---------- 初期化 ---------- */
   launchPayload = parseLaunch();
   if (!launchPayload) {
-    showError('試薬管理アプリからQRスキャンを開始してください（または有効期限が切れました）。');
+    var detail = launchFailReason === 'EXPIRED'
+      ? 'スキャンの有効期限が切れました。アプリからもう一度開いてください。'
+      : '試薬管理アプリからQRスキャンを開始してください（理由: ' + (launchFailReason || 'UNKNOWN') + '）。';
+    showError(detail);
     return;
   }
 
