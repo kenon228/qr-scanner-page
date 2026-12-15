@@ -126,7 +126,7 @@
   <!-- Android Chrome等でバイブ・音を確実に有効化するための1タップ開始オーバーレイ（カメラ映像を見ながらタップ可） -->
   <div id="tapUnlock" class="tap-unlock" hidden>
     <div class="tap-unlock-pill">▶ タップして連続スキャン開始</div>
-    <div style="font-size:13px; color:#e8eaed; text-shadow:0 1px 4px #000;">タップするとバイブレーション・通知音が有効になります</div>
+    <div style="font-size:13px; color:#e8eaed; text-shadow:0 1px 4px #000;">画面をタップして開始（通知音・バイブを有効化）</div>
   </div>
 
   <div id="topBar" class="top-bar" hidden>
@@ -160,20 +160,24 @@
     <button id="startBackBtn" type="button" class="btn btn-sub" style="max-width:260px; flex:none;">アプリへ戻る</button>
   </div>
 
-  <!-- 未送信バッチ復元プロンプト（中断・着信後の安全復帰） -->
+  <!-- 未送信バッチ復元プロンプト（中断・着信・別棚衝突時の安全復帰） -->
   <div id="resumeOverlay" class="overlay" hidden>
     <div style="font-size:38px;">💾</div>
-    <div style="font-size:17px; font-weight:700;">前回の未送信スキャンが残っています</div>
-    <div id="resumeDetail" style="font-size:14px; color:#e8eaed;"></div>
+    <div id="resumeTitle" style="font-size:17px; font-weight:700;">前回の未送信スキャンが残っています</div>
+    <div id="resumeDetail" style="font-size:14px; color:#e8eaed; line-height:1.5;"></div>
     <button id="resumeContinueBtn" type="button" class="btn btn-primary" style="max-width:280px; flex:none;">続きからスキャンする</button>
     <button id="resumeSendNowBtn" type="button" class="btn btn-success" style="max-width:280px; flex:none;">このままアプリへ送信する</button>
+    <button id="resumeCopyBtn" type="button" class="btn btn-sub" hidden style="max-width:280px; flex:none;">📋 番号をコピーして退避</button>
     <button id="resumeDiscardBtn" type="button" class="btn btn-danger" style="max-width:280px; flex:none;">破棄して新しく始める</button>
+    <button id="resumeBackBtn" type="button" class="btn btn-sub" hidden style="max-width:280px; flex:none;">アプリへ戻る</button>
   </div>
 
-  <!-- エラー画面 -->
+  <!-- エラー画面（期限切れ時の未送信データ救済ボタン付き） -->
   <div id="errorOverlay" class="overlay" hidden>
     <div style="font-size:40px;">⚠️</div>
     <div id="errorText" style="font-size:15px; line-height:1.6;"></div>
+    <button id="errorRescueSendBtn" type="button" class="btn btn-success" hidden style="max-width:280px; flex:none;">未送信データをアプリへ送信</button>
+    <button id="errorRescueCopyBtn" type="button" class="btn btn-sub" hidden style="max-width:280px; flex:none;">📋 未送信データをコピー</button>
     <button id="errorBackBtn" type="button" class="btn btn-primary" style="max-width:260px; flex:none;">アプリへ戻る</button>
   </div>
 
@@ -202,18 +206,22 @@
     'https://script.google.com/a/macros/hoku-iryo-u.ac.jp/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec',
     'https://script.google.com/macros/s/AKfycbw4a7VQ-x71Ev-gzjX4v6csRKY4ojNEm2jawpn3o2t9qxp28VonrGnDQW3TaVazzC6F/exec'
   ];
-  var ALLOWED_DOMAIN_FALLBACK_PREFIX = 'https://script.google.com/a/macros/hoku-iryo-u.ac.jp/s/';
 
   var QR_PATTERN = /^YAK\d{8}$/;
+  var BATCH_MAX_COUNT = 250; // URLフラグメント長とWorkspaceリダイレクト安全域を考慮した1バッチ上限
   var BATCH_DRAFT_KEY_PREFIX = 'reagentScannerV2.draft.';
   var DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-  function isBatchMode() {
-    return Boolean(launchPayload && (launchPayload.mode === 'audit' || launchPayload.mode === 'move'));
+  function isBatchMode(payload) {
+    var p = payload || launchPayload;
+    return Boolean(p && (p.mode === 'audit' || p.mode === 'move'));
   }
 
-  function batchDraftKey() {
-    return BATCH_DRAFT_KEY_PREFIX + (launchPayload ? launchPayload.mode : 'audit');
+  function batchDraftKey(payload) {
+    var p = payload || launchPayload;
+    var mode = p ? p.mode : 'audit';
+    var userPart = p && p.userBinding ? ('.' + p.userBinding) : '';
+    return BATCH_DRAFT_KEY_PREFIX + mode + userPart;
   }
 
   var video = document.getElementById('video');
@@ -223,6 +231,7 @@
 
   var launchToken = '';
   var launchPayload = null;
+  var expiredBatchPayload = null;
   var activeStream = null;
   var scanning = false;
   var lastTickAt = 0;
@@ -231,6 +240,9 @@
   var scannedList = [];   // ['YAK00000004', ...]
   var scannedSet = {};
   var batchId = '';
+  var batchIdFromResume = false;
+  var conflictDraft = null;
+  var rescueDraft = null;
   var flashTimer = null;
   var userActivated = false;
 
@@ -274,15 +286,13 @@
 
   function isAllowedReturnUrl(url) {
     var s = String(url || '').trim();
-    if (ALLOWED_RETURN_URLS.length > 0) {
-      return ALLOWED_RETURN_URLS.indexOf(s) !== -1;
-    }
-    return s.indexOf(ALLOWED_DOMAIN_FALLBACK_PREFIX) === 0 && /\/exec$/.test(s);
+    return ALLOWED_RETURN_URLS.indexOf(s) !== -1;
   }
 
   var launchFailReason = '';
   function parseLaunch() {
     launchFailReason = '';
+    expiredBatchPayload = null;
     var hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     launchToken = hash.get('launch') || '';
     if (!launchToken || !/^v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(launchToken)) {
@@ -295,7 +305,11 @@
       if (!p || p.v !== 2) { launchFailReason = 'BAD_VER'; return null; }
       if (['intake', 'edit', 'dispose', 'audit', 'move'].indexOf(p.mode) === -1) { launchFailReason = 'BAD_MODE'; return null; }
       if (!isAllowedReturnUrl(p.returnUrl)) { launchFailReason = 'URL_NOT_ALLOWED'; return null; }
-      if (Number(p.expiresAt || 0) < Date.now()) { launchFailReason = 'EXPIRED'; return null; }
+      if (Number(p.expiresAt || 0) < Date.now()) {
+        launchFailReason = 'EXPIRED';
+        if (isBatchMode(p)) expiredBatchPayload = p;
+        return null;
+      }
       return p;
     } catch (e) {
       launchFailReason = 'PARSE_ERR';
@@ -303,14 +317,15 @@
     }
   }
 
-  /* ---------- 1本ごとの自動退避（localStorage / audit・move共通） ---------- */
-  function readAuditDraft() {
+  /* ---------- 1本ごとの自動退避（localStorage / ユーザー別・audit・move共通） ---------- */
+  function readAuditDraft(payload) {
+    var key = batchDraftKey(payload);
     try {
-      var raw = localStorage.getItem(batchDraftKey());
+      var raw = localStorage.getItem(key);
       if (!raw) return null;
       var d = JSON.parse(raw);
       if (!d || !Array.isArray(d.qrIds) || (Date.now() - (d.updatedAt || 0) > DRAFT_MAX_AGE_MS)) {
-        localStorage.removeItem(batchDraftKey());
+        localStorage.removeItem(key);
         return null;
       }
       return d;
@@ -332,8 +347,28 @@
     } catch (ignore) {}
   }
 
-  function clearAuditDraft() {
-    try { localStorage.removeItem(batchDraftKey()); } catch (ignore) {}
+  function clearAuditDraft(payload) {
+    try { localStorage.removeItem(batchDraftKey(payload)); } catch (ignore) {}
+  }
+
+  function ensureFreshBatchIdOnMutation() {
+    // 復元下書きへ追加・削除が入った場合は新batchIdを再採番して冪等ハッシュ衝突を防ぐ
+    if (batchIdFromResume) {
+      batchId = newBatchId();
+      batchIdFromResume = false;
+    }
+  }
+
+  function copyQrListToClipboard(list, onSuccess) {
+    if (!list || !list.length) return;
+    var text = list.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        if (onSuccess) onSuccess();
+      }).catch(function () { prompt('以下の番号をコピーしてください', text); });
+    } else {
+      prompt('以下の番号をコピーしてください', text);
+    }
   }
 
   /* ---------- UIフィードバック（iPhone無振動対応） ---------- */
@@ -407,10 +442,11 @@
     $('errorOverlay').hidden = false;
   }
 
-  function returnToApp(hashParam) {
+  function returnToApp(hashParam, payloadOverride) {
     stopCamera();
-    if (launchPayload && isAllowedReturnUrl(launchPayload.returnUrl)) {
-      window.location.replace(launchPayload.returnUrl + (hashParam ? ('#' + hashParam) : ''));
+    var p = payloadOverride || launchPayload || expiredBatchPayload;
+    if (p && isAllowedReturnUrl(p.returnUrl)) {
+      window.location.replace(p.returnUrl + (hashParam ? ('#' + hashParam) : ''));
     } else {
       window.history.back();
     }
@@ -469,12 +505,23 @@
       flashFrame('dup', '済：すでに読取済み（' + text + '）', '済');
       return;
     }
+    if (scannedList.length >= BATCH_MAX_COUNT) {
+      if (navigator.vibrate) { try { navigator.vibrate([120, 60, 120]); } catch (ignore) {} }
+      playBeep(360, 160);
+      flashFrame('err', '1回の上限（' + BATCH_MAX_COUNT + '件）に達しました。「読み取り完了・送信する」を押してください', '上限');
+      return;
+    }
+    ensureFreshBatchIdOnMutation();
     scannedSet[text] = true;
     scannedList.push(text);
     saveAuditDraft();
     if (navigator.vibrate) { try { navigator.vibrate(90); } catch (ignore) {} }
     playBeep(1200, 90);
-    flashFrame('ok', '✓ 読取済: ' + text, '✓ ' + scannedList.length + '件');
+    if (scannedList.length >= BATCH_MAX_COUNT) {
+      flashFrame('dup', '上限（' + BATCH_MAX_COUNT + '件）に達しました。一度送信してから残りをスキャンしてください', '上限');
+    } else {
+      flashFrame('ok', '✓ 読取済: ' + text, '✓ ' + scannedList.length + '件');
+    }
     updateAuditHud();
   }
 
@@ -567,6 +614,25 @@
   $('startBtn').addEventListener('click', function () { unlockHapticsAndAudio(false); startCamera(true); });
   $('startBackBtn').addEventListener('click', function () { returnToApp(''); });
   $('errorBackBtn').addEventListener('click', function () { returnToApp(''); });
+  $('errorRescueSendBtn').addEventListener('click', function () {
+    if (!rescueDraft || !expiredBatchPayload) return;
+    var payload = {
+      v: 2,
+      batchId: rescueDraft.batchId || newBatchId(),
+      token: launchToken,
+      count: rescueDraft.qrIds.length,
+      compactQrs: toCompactQrs(rescueDraft.qrIds)
+    };
+    var encoded = encodeBase64UrlJson(payload);
+    var key = expiredBatchPayload.mode === 'move' ? 'moveReturn=' : 'auditReturn=';
+    returnToApp(key + encoded, expiredBatchPayload);
+  });
+  $('errorRescueCopyBtn').addEventListener('click', function () {
+    if (!rescueDraft) return;
+    copyQrListToClipboard(rescueDraft.qrIds, function () {
+      $('errorRescueCopyBtn').textContent = '✓ ' + rescueDraft.qrIds.length + '件をコピーしました';
+    });
+  });
   $('cancelBtn').addEventListener('click', function () {
     if (isBatchMode() && scannedList.length > 0) {
       if (!confirm('未送信の読取データ（' + scannedList.length + '件）があります。\nこのまま戻りますか？（端末には一時保存されます）')) return;
@@ -577,6 +643,7 @@
   $('auditSendBtn').addEventListener('click', sendAuditBatch);
   $('undoBtn').addEventListener('click', function () {
     if (!scannedList.length) return;
+    ensureFreshBatchIdOnMutation();
     var removed = scannedList.pop();
     delete scannedSet[removed];
     saveAuditDraft();
@@ -588,6 +655,7 @@
   $('listScroll').addEventListener('click', function (e) {
     var btn = e.target.closest('[data-del-qr]');
     if (!btn) return;
+    ensureFreshBatchIdOnMutation();
     var qr = btn.getAttribute('data-del-qr');
     scannedList = scannedList.filter(function (x) { return x !== qr; });
     delete scannedSet[qr];
@@ -597,14 +665,9 @@
   });
   $('copyBtn').addEventListener('click', function () {
     if (!scannedList.length) { flashFrame('err', 'まだ読取データがありません'); return; }
-    var text = scannedList.join('\n');
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        flashFrame('ok', scannedList.length + '件をコピーしました');
-      }).catch(function () { prompt('以下の番号をコピーしてください', text); });
-    } else {
-      prompt('以下の番号をコピーしてください', text);
-    }
+    copyQrListToClipboard(scannedList, function () {
+      flashFrame('ok', scannedList.length + '件をコピーしました');
+    });
   });
 
   $('resumeContinueBtn').addEventListener('click', function () {
@@ -613,12 +676,21 @@
     startCamera(true);
   });
   $('resumeSendNowBtn').addEventListener('click', sendAuditBatch);
+  $('resumeCopyBtn').addEventListener('click', function () {
+    var target = conflictDraft ? conflictDraft.qrIds : scannedList;
+    copyQrListToClipboard(target, function () {
+      $('resumeCopyBtn').textContent = '✓ ' + target.length + '件をコピーしました';
+    });
+  });
+  $('resumeBackBtn').addEventListener('click', function () { returnToApp(''); });
   $('resumeDiscardBtn').addEventListener('click', function () {
     unlockHapticsAndAudio(true);
+    conflictDraft = null;
     clearAuditDraft();
     scannedList = [];
     scannedSet = {};
     batchId = newBatchId();
+    batchIdFromResume = false;
     updateAuditHud();
     startCamera(true);
   });
@@ -628,6 +700,22 @@
   /* ---------- 初期化 ---------- */
   launchPayload = parseLaunch();
   if (!launchPayload) {
+    if (launchFailReason === 'EXPIRED' && expiredBatchPayload) {
+      var saved = readAuditDraft(expiredBatchPayload);
+      if (saved && saved.qrIds && saved.qrIds.length > 0) {
+        rescueDraft = saved;
+        var sameTargetExpired = saved.locationId === expiredBatchPayload.locationId &&
+          (expiredBatchPayload.mode !== 'audit' || saved.auditId === expiredBatchPayload.auditId);
+        $('errorRescueCopyBtn').hidden = false;
+        $('errorRescueCopyBtn').textContent = '📋 未送信データ（' + saved.qrIds.length + '件）をコピー';
+        if (sameTargetExpired) {
+          $('errorRescueSendBtn').hidden = false;
+          $('errorRescueSendBtn').textContent = '未送信データ（' + saved.qrIds.length + '件）をアプリへ送信';
+        }
+        showError('スキャンの有効期限（60分）を過ぎましたが、端末に未送信データ（' + (saved.locationName || '') + '：' + saved.qrIds.length + '件）が残っています。下のボタンから送信またはコピーしてください。');
+        return;
+      }
+    }
     var detail = launchFailReason === 'EXPIRED'
       ? 'スキャンの有効期限が切れました。アプリからもう一度開いてください。'
       : '試薬管理アプリからQRスキャンを開始してください（理由: ' + (launchFailReason || 'UNKNOWN') + '）。';
@@ -646,6 +734,7 @@
     $('auditBtnRow').hidden = false;
     $('auditSendBtn').hidden = false;
     batchId = newBatchId();
+    batchIdFromResume = false;
 
     var existingDraft = readAuditDraft();
     if (existingDraft && launchPayload.ackBatchId && existingDraft.batchId === launchPayload.ackBatchId) {
@@ -656,10 +745,30 @@
       (launchPayload.mode !== 'audit' || existingDraft.auditId === launchPayload.auditId);
     if (sameTarget && existingDraft.qrIds.length > 0) {
       batchId = existingDraft.batchId || batchId;
+      batchIdFromResume = true;
       scannedList = existingDraft.qrIds.slice();
       scannedSet = {};
       scannedList.forEach(function (q) { scannedSet[q] = true; });
+      $('resumeTitle').textContent = '前回の未送信スキャンが残っています';
       $('resumeDetail').textContent = (launchPayload.locationName || '') + ' で読取済み ' + scannedList.length + ' 件';
+      $('resumeContinueBtn').hidden = false;
+      $('resumeSendNowBtn').hidden = false;
+      $('resumeCopyBtn').hidden = false;
+      $('resumeBackBtn').hidden = true;
+      $('resumeDiscardBtn').textContent = '破棄して新しく始める';
+      $('resumeOverlay').hidden = false;
+      return;
+    }
+    if (existingDraft && !sameTarget && existingDraft.qrIds.length > 0) {
+      // 別棚（または別棚卸し）の未送信下書きを無言上書きせず保護
+      conflictDraft = existingDraft;
+      $('resumeTitle').textContent = '別の場所の未送信スキャンが残っています';
+      $('resumeDetail').textContent = '未送信: ' + (existingDraft.locationName || existingDraft.locationId) + '（' + existingDraft.qrIds.length + '件）\n新しい場所を開始すると上書きされます。必要なら先にコピーまたはアプリへ戻って送信してください。';
+      $('resumeContinueBtn').hidden = true;
+      $('resumeSendNowBtn').hidden = true;
+      $('resumeCopyBtn').hidden = false;
+      $('resumeBackBtn').hidden = false;
+      $('resumeDiscardBtn').textContent = '未送信を破棄して新しい場所を開始';
       $('resumeOverlay').hidden = false;
       return;
     }
