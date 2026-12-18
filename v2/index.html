@@ -210,6 +210,7 @@
 
   var QR_PATTERN = /^YAK\d{8}$/;
   var BATCH_MAX_COUNT = 250; // URLフラグメント長とWorkspaceリダイレクト安全域を考慮した1バッチ上限
+  var AUDIT_RESCUE_MAX_GRACE_MS = 24 * 60 * 60 * 1000; // サーバー側と同一の救済上限（24時間）
   var BATCH_DRAFT_KEY_PREFIX = 'reagentScannerV2.draft.';
   var DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -761,13 +762,17 @@
         rescueDraft = saved;
         var sameTargetExpired = saved.locationId === expiredBatchPayload.locationId &&
           (expiredBatchPayload.mode !== 'audit' || saved.auditId === expiredBatchPayload.auditId);
+        var withinRescueGrace = (Date.now() - Number(expiredBatchPayload.expiresAt || 0)) <= AUDIT_RESCUE_MAX_GRACE_MS;
         $('errorRescueCopyBtn').hidden = false;
         $('errorRescueCopyBtn').textContent = '📋 未送信データ（' + saved.qrIds.length + '件）をコピー';
-        if (sameTargetExpired) {
+        if (sameTargetExpired && withinRescueGrace) {
           $('errorRescueSendBtn').hidden = false;
           $('errorRescueSendBtn').textContent = '未送信データ（' + saved.qrIds.length + '件）をアプリへ送信';
+          showError('スキャンの有効期限（60分）を過ぎましたが、端末に未送信データ（' + (saved.locationName || '') + '：' + saved.qrIds.length + '件）が残っています。下のボタンから送信またはコピーしてください。');
+        } else {
+          $('errorRescueSendBtn').hidden = true;
+          showError('スキャンから24時間以上経過したため直接送信できません。下のボタンから未送信データ（' + (saved.locationName || '') + '：' + saved.qrIds.length + '件）をコピーし、アプリ側の「📋 番号貼付」から反映してください。');
         }
-        showError('スキャンの有効期限（60分）を過ぎましたが、端末に未送信データ（' + (saved.locationName || '') + '：' + saved.qrIds.length + '件）が残っています。下のボタンから送信またはコピーしてください。');
         return;
       }
     }
