@@ -212,7 +212,7 @@
   var BATCH_MAX_COUNT = 250; // URLフラグメント長とWorkspaceリダイレクト安全域を考慮した1バッチ上限
   var AUDIT_RESCUE_MAX_GRACE_MS = 24 * 60 * 60 * 1000; // サーバー側と同一の救済上限（24時間）
   var BATCH_DRAFT_KEY_PREFIX = 'reagentScannerV2.draft.';
-  var DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  var DRAFT_MAX_AGE_MS = 72 * 60 * 60 * 1000; // 72時間（送信猶予25時間超え後のコピー救済も途切れないよう保持）
 
   function isBatchMode(payload) {
     var p = payload || launchPayload;
@@ -241,6 +241,7 @@
   var lastSeenAt = 0;
   var scannedList = [];   // ['YAK00000004', ...]
   var scannedSet = {};
+  var lastScanCompletedAtMs = 0;
   var batchId = '';
   var batchIdFromResume = false;
   var conflictDraft = null;
@@ -483,7 +484,8 @@
       batchId: batchId,
       token: launchToken,
       count: scannedList.length,
-      compactQrs: toCompactQrs(scannedList)
+      compactQrs: toCompactQrs(scannedList),
+      scannedAtMs: lastScanCompletedAtMs || Date.now()
     };
     var encoded = encodeBase64UrlJson(payload);
     var key = launchPayload && launchPayload.mode === 'move' ? 'moveReturn=' : 'auditReturn=';
@@ -529,6 +531,7 @@
     ensureFreshBatchIdOnMutation();
     scannedSet[text] = true;
     scannedList.push(text);
+    lastScanCompletedAtMs = Date.now();
     saveAuditDraft();
     if (navigator.vibrate) { try { navigator.vibrate(90); } catch (ignore) {} }
     playBeep(1200, 90);
@@ -664,7 +667,8 @@
       batchId: rescueDraft.batchId || newBatchId(),
       token: launchToken,
       count: rescueDraft.qrIds.length,
-      compactQrs: toCompactQrs(rescueDraft.qrIds)
+      compactQrs: toCompactQrs(rescueDraft.qrIds),
+      scannedAtMs: Number(rescueDraft.updatedAt || 0) || Date.now()
     };
     var encoded = encodeBase64UrlJson(payload);
     var key = expiredBatchPayload.mode === 'move' ? 'moveReturn=' : 'auditReturn=';
@@ -806,6 +810,7 @@
     if (sameTarget && existingDraft.qrIds.length > 0) {
       batchId = existingDraft.batchId || batchId;
       batchIdFromResume = true;
+      lastScanCompletedAtMs = Number(existingDraft.updatedAt || 0);
       scannedList = existingDraft.qrIds.slice();
       scannedSet = {};
       scannedList.forEach(function (q) { scannedSet[q] = true; });
